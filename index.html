@@ -37,7 +37,6 @@ const $=s=>document.querySelector(s),M='ENE FEB MAR ABR MAY JUN JUL AGO SEP OCT 
 const CATF=['Housing','Utilities','Internet & Phone','Subscriptions','Transportation','Education','Health','Insurance','Family','Debt Payments','Other'];
 const CATV=['Groceries','Restaurants','Coffee','Shopping','Personal care','Entertainment','Transportation','Gifts','Medical','Unexpected','Other'];
 const PAY=['Cash','Debit card','Credit card','Transfer'];
-// Form fields: [key,label,type or options]
 const FORMS={
 income:[['name','Descripción','text'],['amount','Monto líquido','number'],['freq','Frecuencia',['Monthly','Biweekly','Weekly','One-time','Other']],['date','Fecha esperada de pago','date'],['notes','Notas','opt']],
 fixed:[['name','Nombre del gasto','text'],['cat','Categoría',CATF],['amount','Monto','number'],['freq','Frecuencia',['Monthly','Weekly','Biweekly','Quarterly','Annual']],['date','Primera fecha de pago','date'],['method','Método de pago',PAY],['active','Estado',['Active','Paused']],['notes','Notas','opt']],
@@ -57,19 +56,15 @@ const iso=(m,d=1)=>`${Y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'
 const toast=t=>{$('#toast').textContent=t;clearTimeout(toast.h);toast.h=setTimeout(()=>$('#toast').textContent='',4000)};
 function fail(e){console.error(e);toast('No se guardó: '+(e.message||'revisa tu conexión'))}
 
-/* ---------- Database ---------- */
 async function load(){toast('Cargando…');let all=[];for(let i=0;;i+=1000){const{data,error}=await sb.from('pookie_records').select('id,kind,data').order('id').range(i,i+999);if(error)throw error;all.push(...data);if(data.length<1000)break}
 R=all.map(r=>r.kind=='goal'?{...r,data:{...r.data,name:tr(r.data.name)}}:r);if(!R.length){const g=['Fondo de emergencia','Ahorro personal','Viajes y experiencias','Metas futuras'].map((name,i)=>({id:'goal'+i,kind:'goal',data:{name,target:0,monthly:0,date:'',color:['#206ABC','#B37AD4','#7997E6','#0E155E'][i]}}));await put([...g,{id:'settings',kind:'settings',data:settings()}])}toast('Sincronizado')}
 async function put(rows){const{error}=await sb.from('pookie_records').upsert(rows.map(r=>({id:r.id,kind:r.kind,data:r.data,user_id:user.id,updated_at:new Date().toISOString()})),{onConflict:'user_id,id'});if(error)throw error;
 rows.forEach(r=>{const i=R.findIndex(x=>x.id===r.id);i<0?R.push(r):R[i]=r})}
 async function del(ids){if(!ids.length)return;const{error}=await sb.from('pookie_records').delete().in('id',ids);if(error)throw error;R=R.filter(r=>!ids.includes(r.id))}
 
-/* ---------- Calculations ---------- */
-// Real recurrence dates of a template inside month m of 2027
 function dates(t,m){if(!t.date)return[];const[y,mo,d]=t.date.split('-').map(Number),diff=(Y-y)*12+m-(mo-1),last=new Date(Y,m+1,0).getDate();
 if(t.freq=='Weekly'||t.freq=='Biweekly'){const step=(t.freq=='Weekly'?7:14)*864e5,out=[],start=Date.UTC(y,mo-1,d),end=Date.UTC(Y,m,last);for(let x=start;x<=end;x+=step){const z=new Date(x);if(z.getUTCFullYear()==Y&&z.getUTCMonth()==m)out.push(iso(m,z.getUTCDate()))}return out}
 const every={Monthly:1,Quarterly:3,Annual:12}[t.freq];return diff>=0&&(every?diff%every==0:diff==0)?[iso(m,Math.min(d,last))]:[]}
-// All rows of a month. actual === '' means not paid/received yet
 function rows(m){const out=[];for(const r of R){const t=r.data;
 if(r.kind=='income'||r.kind=='fixed'){for(const date of dates(t,m)){const id=r.id+'_'+date,o=get(id)?.data||{};if(t.active=='Paused'&&o.actual===undefined)continue;
 out.push({id,ref:r.id,type:r.kind,name:t.name,cat:r.kind=='income'?'Income':t.cat,date,planned:o.planned??num(t.amount),actual:o.actual??'',paid:o.paid||''})}}
@@ -81,11 +76,10 @@ const save=md=='Actual'?sum(kind('tx').filter(x=>x.data.date.startsWith(iso(m).s
 const o={income:t('income'),fixed:t('fixed'),var:t('var'),save};o.bal=o.income-o.fixed-o.var-save;return o}
 const pct=(a,b)=>b?(a/b*100).toFixed(1)+'%':'0%';
 
-/* ---------- Views ---------- */
 const card=(l,v,c='')=>`<div class="box">${l}<div class="n ${c}">${v}</div></div>`;
 const btn=(a,t,id='',c='')=>`<button type="button" class="${c}" data-a="${a}" data-id="${esc(id)}">${t}</button>`;
 const tabs=()=>`<div class="row">${M.map((x,i)=>btn('month',x,i,i==month?'pri':'')).join('')}</div>`;
-const modes=()=>`<div class="row">Mostrando ${['Planned','Actual'].map(x=>btn('mode',x,tr(x),x==mode?'pri':'')).join('')}</div>`;
+const modes=()=>`<div class="row">Mostrando ${['Planned','Actual'].map(x=>btn('mode',tr(x),x,x==mode?'pri':'')).join('')}</div>`;
 const chart=(id,title)=>`<div class="box"><h3>${title}</h3><canvas id="${id}"></canvas></div>`;
 const V={
 Dashboard(){const t=totals(month),g=kind('goal'),target=sum(g,x=>num(x.data.target)),have=sum(g,x=>saved(x.id));
@@ -118,9 +112,8 @@ mk('c1','bar',M,[set('Ingresos',a.map(x=>x.income),0),set('Gastos',a.map(x=>x.fi
 const c={};M.forEach((_,i)=>rows(i).filter(x=>x.type!='income').forEach(x=>c[x.cat]=(c[x.cat]||0)+(mode=='Actual'?num(x.actual):x.planned||num(x.actual))));
 mk('c3','doughnut',Object.keys(c).map(tr),[{data:Object.values(c),backgroundColor:col}]);mk('c4','bar',M,[set('Saldo',a.map(x=>x.bal),3)]);
 mk('c5','bar',kind('goal').map(g=>g.data.name),[set('Avance',kind('goal').map(g=>g.data.target?saved(g.id)/g.data.target*100:0),2)])}
-function render(){$('nav').innerHTML='<h2 style="font-size:18px">POOKIE GASTOS 💜</h2>'+Object.keys(V).map(k=>btn('go',k,tr(k),k==view?'on':'')).join('');$('main').innerHTML=V[view]();draw()}
+function render(){$('nav').innerHTML='<h2 style="font-size:18px">POOKIE GASTOS 💜</h2>'+Object.keys(V).map(k=>btn('go',tr(k),k,k==view?'on':'')).join('');$('main').innerHTML=V[view]();draw()}
 
-/* ---------- Forms & actions ---------- */
 function form(k,rec,extra={}){const d=rec?.data||extra;$('dialog').innerHTML=`<form id="edit" data-kind="${k}" data-id="${esc(rec?.id||'')}" data-goal="${esc(d.goal||'')}"><h2>${rec?'Editar':'Agregar'} ${{var:'gasto',fixed:'gasto recurrente',tx:'movimiento',goal:'meta',income:'ingreso',settings:'ajustes'}[k]}</h2><div class="f">${FORMS[k].map(([key,label,type])=>`<label>${label}${Array.isArray(type)?`<select name="${key}">${type.map(o=>`<option value="${o}" ${o==d[key]?'selected':''}>${o=='Annual'?'Anual':tr(o)}`).join('')}</select>`:`<input name="${key}" type="${type=='opt'?'text':type.replace('opt-','')}" ${type.startsWith('opt')||type=='color'?'':'required'} ${type.includes('number')?'min="0" step="0.01"':''} value="${esc(d[key]??(type=='color'?'#B37AD4':''))}">`}</label>`).join('')}</div><button class="pri">Guardar</button> ${btn('close','Cancelar')}</form>`;$('dialog').showModal()}
 function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 const csv=(n,a)=>download(n,'\ufeff'+a.map(r=>r.map(v=>{let t=String(v??'');if(typeof v=='string'&&/^[=+\-@]/.test(t))t="'"+t;return'"'+t.replace(/"/g,'""')+'"'}).join(',')).join('\r\n'));
