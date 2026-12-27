@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pookie Budget Planner</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--lav:#CAA9F3;--pur:#B37AD4;--peri:#7997E6;--blue:#206ABC;--navy:#0E155E;--bg:#f8f5fd;--ok:#2f7d5b;--bad:#b84a55}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--navy);font:15px/1.5 system-ui,sans-serif}
+h1,h2,h3{margin:0 0 12px;line-height:1.2}button,input,select{font:inherit;color:inherit;background:#fff;border:1px solid #dcd2ee;border-radius:9px;padding:7px 10px}
+button{cursor:pointer}.pri{background:var(--blue);border-color:var(--blue);color:#fff}:focus-visible{outline:3px solid var(--lav)}
+nav{position:fixed;inset:0 auto 0 0;width:200px;background:var(--navy);color:#fff;padding:20px 12px}nav button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff}nav button.on{background:var(--lav);color:var(--navy);font-weight:700}
+main{margin-left:200px;padding:24px;max-width:1300px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:14px}.box{background:#fff;border-radius:16px;padding:16px;box-shadow:0 2px 14px #0e155e12;margin-bottom:14px;min-width:0}.g .box{margin:0}
+.hero{background:var(--navy);color:#fff}.big{font-size:40px;font-weight:700}.n{font-size:24px;font-weight:700}.pos{color:var(--ok)}.neg{color:var(--bad)}.hero .pos{color:#9ee0c0}.hero .neg{color:#ffb4bb}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{padding:7px;text-align:left;border-bottom:1px solid #eee8f7}th[data-a]{cursor:pointer}td input{width:120px}
+progress{width:100%;height:10px;accent-color:var(--pur)}label{display:grid;gap:3px;font-size:13px}.f{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:9px;margin-bottom:12px}.f input,.f select{width:100%;min-width:0}
+#auth{width:min(360px,92vw);margin:10vh auto}dialog{border:0;border-radius:16px;width:min(560px,94vw);color:var(--navy)}dialog::backdrop{background:#0e155e99}#toast{position:fixed;right:16px;bottom:80px;background:var(--navy);color:#fff;padding:10px 16px;border-radius:10px;z-index:9}#toast:empty{display:none}
+@media(max-width:760px){nav{inset:auto 0 0 0;width:auto;padding:6px;display:flex;overflow-x:auto;z-index:5}nav h2{display:none}nav button{width:auto;white-space:nowrap}main{margin:0;padding:14px 14px 80px}}
+@media print{nav,.row,.noprint,#toast,form{display:none!important}main{margin:0;padding:0}.box{box-shadow:none}}
+</style></head><body>
+<form id="auth" class="box"><h1>Pookie Budget Planner 💜</h1><p>Your money, your plans, your peace.</p>
+<div class="f" style="grid-template-columns:1fr"><label>Email<input name="email" type="email" required autocomplete="username"></label><label>Password<input name="password" type="password" minlength="8" autocomplete="current-password"></label></div>
+<div class="row"><button class="pri" value="in">Log in</button><button value="up">Register</button><button value="reset">Forgot password</button></div><p id="msg" class="neg" role="alert"></p></form>
+<nav hidden></nav><main hidden></main><dialog></dialog><div id="toast" role="status"></div>
+<script>
+'use strict';
+const SUPABASE_URL = "godabsmsqxckxxkokvoz.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_c8oOUF-lz65mK21SoGt2Yg_O3BdU-Ym";
+
+const $=s=>document.querySelector(s),M='JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' '),Y=2027;
+const CATF=['Housing','Utilities','Internet & Phone','Subscriptions','Transportation','Education','Health','Insurance','Family','Debt Payments','Other'];
+const CATV=['Groceries','Restaurants','Coffee','Shopping','Personal care','Entertainment','Transportation','Gifts','Medical','Unexpected','Other'];
+const PAY=['Cash','Debit card','Credit card','Transfer'];
+// Form fields: [key,label,type or options]
+const FORMS={
+income:[['name','Description','text'],['amount','Net amount','number'],['freq','Frequency',['Monthly','Biweekly','Weekly','One-time','Other']],['date','Expected payment date','date'],['notes','Notes','opt']],
+fixed:[['name','Expense name','text'],['cat','Category',CATF],['amount','Amount','number'],['freq','Frequency',['Monthly','Weekly','Biweekly','Quarterly','Annual']],['date','First due date','date'],['method','Payment method',PAY],['active','Status',['Active','Paused']],['notes','Notes','opt']],
+var:[['name','Description','text'],['cat','Category',CATV],['planned','Planned amount','opt-number'],['amount','Actual amount','opt-number'],['date','Date','date'],['method','Payment method',PAY],['notes','Notes','opt']],
+goal:[['name','Name','text'],['target','Goal amount','number'],['monthly','Monthly contribution','opt-number'],['date','Target date','opt-date'],['color','Color','color'],['notes','Description','opt']],
+tx:[['type','Type',['Contribution','Withdrawal']],['amount','Amount','number'],['date','Date','date'],['notes','Notes','opt']],
+settings:[['name','Display name','text'],['currency','Currency',['GTQ','USD','EUR']]]};
+
+let sb,user,R=[],view='Dashboard',month=new Date().getFullYear()==Y?new Date().getMonth():0,mode='Planned',filter='',sort=['date',1],charts=[];
+const num=v=>Math.max(0,Number(v)||0),sum=(a,f)=>a.reduce((t,x)=>t+f(x),0);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const kind=k=>R.filter(r=>r.kind==k),get=id=>R.find(r=>r.id===id);
+const settings=()=>({name:'Pookie',currency:'GTQ',...get('settings')?.data});
+const money=v=>new Intl.NumberFormat('es-GT',{style:'currency',currency:settings().currency}).format(v||0);
+const dmy=d=>d?d.split('-').reverse().join('/'):'';
+const iso=(m,d=1)=>`${Y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+const toast=t=>{$('#toast').textContent=t;clearTimeout(toast.h);toast.h=setTimeout(()=>$('#toast').textContent='',4000)};
+function fail(e){console.error(e);toast('Not saved: '+(e.message||'check your connection'))}
+
+/* ---------- Database ---------- */
+async function load(){toast('Loading…');let all=[];for(let i=0;;i+=1000){const{data,error}=await sb.from('pookie_records').select('id,kind,data').order('id').range(i,i+999);if(error)throw error;all.push(...data);if(data.length<1000)break}
+R=all;if(!R.length){const g=['Emergency Fund','Personal Savings','Travel & Experiences','Future Goals'].map((name,i)=>({id:'goal'+i,kind:'goal',data:{name,target:0,monthly:0,date:'',color:['#206ABC','#B37AD4','#7997E6','#0E155E'][i]}}));await put([...g,{id:'settings',kind:'settings',data:settings()}])}toast('Synced')}
+async function put(rows){const{error}=await sb.from('pookie_records').upsert(rows.map(r=>({id:r.id,kind:r.kind,data:r.data,user_id:user.id,updated_at:new Date().toISOString()})),{onConflict:'user_id,id'});if(error)throw error;
+rows.forEach(r=>{const i=R.findIndex(x=>x.id===r.id);i<0?R.push(r):R[i]=r})}
+async function del(ids){if(!ids.length)return;const{error}=await sb.from('pookie_records').delete().in('id',ids);if(error)throw error;R=R.filter(r=>!ids.includes(r.id))}
+
+/* ---------- Calculations ---------- */
+// Real recurrence dates of a template inside month m of 2027
+function dates(t,m){if(!t.date)return[];const[y,mo,d]=t.date.split('-').map(Number),diff=(Y-y)*12+m-(mo-1),last=new Date(Y,m+1,0).getDate();
+if(t.freq=='Weekly'||t.freq=='Biweekly'){const step=(t.freq=='Weekly'?7:14)*864e5,out=[],start=Date.UTC(y,mo-1,d),end=Date.UTC(Y,m,last);for(let x=start;x<=end;x+=step){const z=new Date(x);if(z.getUTCFullYear()==Y&&z.getUTCMonth()==m)out.push(iso(m,z.getUTCDate()))}return out}
+const every={Monthly:1,Quarterly:3,Annual:12}[t.freq];return diff>=0&&(every?diff%every==0:diff==0)?[iso(m,Math.min(d,last))]:[]}
+// All rows of a month. actual === '' means not paid/received yet
+function rows(m){const out=[];for(const r of R){const t=r.data;
+if(r.kind=='income'||r.kind=='fixed'){for(const date of dates(t,m)){const id=r.id+'_'+date,o=get(id)?.data||{};if(t.active=='Paused'&&o.actual===undefined)continue;
+out.push({id,ref:r.id,type:r.kind,name:t.name,cat:r.kind=='income'?'Income':t.cat,date,planned:o.planned??num(t.amount),actual:o.actual??'',paid:o.paid||''})}}
+if(r.kind=='var'&&t.date?.startsWith(iso(m).slice(0,7)))out.push({id:r.id,ref:r.id,type:'var',name:t.name,cat:t.cat,date:t.date,planned:num(t.planned),actual:t.amount??'',paid:''})}
+return out}
+const saved=(id,until)=>sum(kind('tx').filter(x=>x.data.goal==id&&(!until||x.data.date<=until)),x=>x.data.type=='Withdrawal'?-x.data.amount:x.data.amount);
+function totals(m,md=mode){const a=rows(m),val=x=>md=='Actual'?num(x.actual):x.actual!==''&&!x.planned?num(x.actual):x.planned,t=k=>sum(a.filter(x=>x.type==k),val);
+const save=md=='Actual'?sum(kind('tx').filter(x=>x.data.date.startsWith(iso(m).slice(0,7))),x=>x.data.type=='Withdrawal'?-x.data.amount:x.data.amount):sum(kind('goal'),g=>num(g.data.monthly));
+const o={income:t('income'),fixed:t('fixed'),var:t('var'),save};o.bal=o.income-o.fixed-o.var-save;return o}
+const pct=(a,b)=>b?(a/b*100).toFixed(1)+'%':'0%';
+
+/* ---------- Views ---------- */
+const card=(l,v,c='')=>`<div class="box">${l}<div class="n ${c}">${v}</div></div>`;
+const btn=(a,t,id='',c='')=>`<button type="button" class="${c}" data-a="${a}" data-id="${esc(id)}">${t}</button>`;
+const tabs=()=>`<div class="row">${M.map((x,i)=>btn('month',x,i,i==month?'pri':'')).join('')}</div>`;
+const modes=()=>`<div class="row">Showing ${['Planned','Actual'].map(x=>btn('mode',x,x,x==mode?'pri':'')).join('')}</div>`;
+const chart=(id,title)=>`<div class="box"><h3>${title}</h3><canvas id="${id}"></canvas></div>`;
+const V={
+Dashboard(){const t=totals(month),g=kind('goal'),target=sum(g,x=>num(x.data.target)),have=sum(g,x=>saved(x.id));
+const late=rows(month).filter(x=>x.type=='fixed'&&x.actual===''&&x.date<=new Date().toLocaleDateString('en-CA'));
+return`<h1>Hello, ${esc(settings().name)} 💜</h1><p>${M[month]} ${Y}</p>${tabs()}${modes()}
+<div class="box hero">Available balance<div class="big ${t.bal<0?'neg':'pos'}">${money(t.bal)}</div>${t.bal>0?'Healthy':t.bal<0?'Overspending':'Balanced'}. A simple indicator, not financial advice.</div>
+<div class="g">${card('Net income',money(t.income))}${card('Fixed expenses',money(t.fixed))}${card('Variable expenses',money(t.var))}${card('Savings',money(t.save))}${card('Savings rate',pct(t.save,t.income))}${card('Expense ratio',pct(t.fixed+t.var,t.income))}${card('Savings progress',pct(have,target))}</div>
+${late.length?`<div class="box neg"><h3>Payments due</h3>${late.map(x=>`<div>${esc(x.name)}, ${dmy(x.date)}: ${money(x.planned)}</div>`).join('')}</div>`:''}`},
+Planner(){const[k,dir]=sort,a=rows(month).filter(x=>(x.name+' '+x.cat+' '+dmy(x.date)).toLowerCase().includes(filter.toLowerCase())).sort((x,y)=>(x[k]>y[k]?1:-1)*dir);
+const cats={};rows(month).filter(x=>x.type=='var').forEach(x=>cats[x.cat]=(cats[x.cat]||0)+num(x.actual));
+const inp=(x,f)=>`<input type="number" min="0" step="0.01" value="${x[f]}" data-edit="${esc(x.id)}" data-f="${f}" aria-label="${f} ${esc(x.name)}">`;
+return`<h1>${M[month]} ${Y}</h1>${tabs()}
+<form id="quick" class="box row"><input name="name" placeholder="Quick expense" required aria-label="Description"><input name="amount" type="number" min="0.01" step="0.01" placeholder="Amount" required aria-label="Amount"><select name="cat" aria-label="Category">${CATV.map(c=>`<option>${c}`).join('')}</select><input name="date" type="date" value="${month==new Date().getMonth()&&new Date().getFullYear()==Y?new Date().toLocaleDateString('en-CA'):iso(month)}" required aria-label="Date"><button class="pri">Record</button></form>
+<div class="row">${btn('new','Add New Month Entry','var','pri')}${btn('new','Add income','income')}${btn('new','Add recurring expense','fixed')}${btn('dup','Duplicate previous month')}${btn('reset','Reset month')}${btn('print','Print')}<input id="filter" placeholder="Filter or search" value="${esc(filter)}" aria-label="Filter"></div>
+<div class="box wrap"><table><thead><tr>${[['name','Description'],['cat','Category'],['date','Date'],['planned','Planned'],['actual','Actual']].map(([f,l])=>`<th data-a="sort" data-id="${f}">${l} ↕`).join('')}<th>Difference<th>Status<th>Actions</tr></thead><tbody>${a.map(x=>`<tr><td>${esc(x.name)}<td>${esc(x.cat)}<td>${dmy(x.date)}<td>${inp(x,'planned')}<td>${inp(x,'actual')}<td>${x.actual===''?'':money(x.planned-x.actual)}<td>${x.actual===''?'Pending':(x.type=='income'?'Received ':'Paid ')+dmy(x.paid)}<td>${btn('edit','Edit',x.ref)} ${btn('delete','Delete',x.ref)}</tr>`).join('')||'<tr><td colspan="8">No entries yet. Add your income first.</tr>'}</tbody></table></div>
+<div class="box"><h3>Variable totals by category</h3>${Object.entries(cats).map(([c,v])=>`<div>${esc(c)}: ${money(v)}</div>`).join('')||'Nothing spent yet.'}</div>`},
+Recurring(){return`<h1>Income & recurring</h1><div class="row">${btn('new','Add income','income','pri')}${btn('new','Add recurring expense','fixed','pri')}</div><div class="box wrap"><table>${[...kind('income'),...kind('fixed')].map(r=>`<tr><td>${esc(r.data.name)}<td>${r.kind=='income'?'Income':esc(r.data.cat)}<td>${money(r.data.amount)}<td>${r.data.freq}<td>${dmy(r.data.date)}<td>${r.data.active||''}<td>${r.kind=='fixed'?btn('pause',r.data.active=='Paused'?'Reactivate':'Pause',r.id):''} ${btn('edit','Edit',r.id)} ${btn('delete','Delete',r.id)}</tr>`).join('')||'<tr><td>Nothing here yet.</tr>'}</table></div>`},
+Savings(){return`<h1>Savings goals</h1><div class="row">${btn('new','New goal','goal','pri')}</div><div class="g">${kind('goal').map(r=>{const g=r.data,s=saved(r.id),left=Math.max(0,num(g.target)-s),n=g.monthly?Math.ceil(left/g.monthly):0,d=new Date();d.setDate(1);d.setMonth(d.getMonth()+n);
+return`<div class="box" style="border-top:6px solid ${esc(g.color)}"><h3>${esc(g.name)}</h3><div class="n">${money(s)}</div>of ${money(g.target)} (${pct(s,g.target)})<progress max="${g.target||1}" value="${s}"></progress><p>Remaining ${money(left)}<br>${g.target&&!left?'Goal reached':n?'Estimated: '+d.toLocaleDateString('en-GB',{month:'long',year:'numeric'}):'Set a goal and monthly contribution'}${g.date?'<br>Target: '+dmy(g.date):''}<br>${esc(g.notes)}</p><div class="row">${btn('tx','Add or withdraw',r.id,'pri')}${btn('edit','Edit',r.id)}${btn('delete','Delete',r.id)}</div>
+<details><summary>History</summary>${kind('tx').filter(x=>x.data.goal==r.id).sort((a,b)=>b.data.date.localeCompare(a.data.date)).map(x=>`<div>${dmy(x.data.date)} ${x.data.type=='Withdrawal'?'−':'+'}${money(x.data.amount)} ${btn('edit','Edit',x.id)} ${btn('delete','Delete',x.id)}</div>`).join('')}</details></div>`}).join('')}</div>`},
+Annual(){const a=M.map((_,i)=>totals(i)),S=k=>sum(a,x=>x[k]),top=k=>M[a.reduce((b,x,i)=>k(x)>k(a[b])?i:b,0)],exp=x=>x.fixed+x.var;
+return`<h1>Annual ${Y}</h1>${modes()}<div class="g">${card('Projected income',money(sum(M,(_,i)=>totals(i,'Planned').income)))}${card('Actual income',money(sum(M,(_,i)=>totals(i,'Actual').income)))}${card('Fixed expenses',money(S('fixed')))}${card('Variable expenses',money(S('var')))}${card('Savings',money(S('save')))}${card('Annual balance',money(S('bal')))}${card('Average monthly expenses',money((S('fixed')+S('var'))/12))}${card('Highest spending month',top(exp))}${card('Highest savings month',top(x=>x.save))}</div>
+<div class="row">${btn('csvy','Export annual CSV')}${btn('print','Print report')}</div><div class="box wrap"><table><tr><th>Month<th>Income<th>Fixed<th>Variable<th>Savings<th>Balance</tr>${a.map((x,i)=>`<tr><td>${M[i]}${['income','fixed','var','save','bal'].map(k=>`<td class="${x[k]<0?'neg':''}">${money(x[k])}`).join('')}</tr>`).join('')}<tr><th>Total${['income','fixed','var','save','bal'].map(k=>`<th>${money(S(k))}`).join('')}</tr></table></div>
+<div class="g">${chart('c1','Income vs. expenses')}${chart('c2','Savings by month')}${chart('c3','Expenses by category')}${chart('c4','Available balance')}${chart('c5','Savings goal progress (%)')}</div>`},
+Settings(){return`<h1>Settings</h1><div class="box"><p>${esc(user.email)}</p><div class="row">${btn('edit','Name and currency','settings','pri')}${btn('pass','Change password')}${btn('logout','Log out')}</div></div><div class="box"><h3>Backup</h3><div class="row">${btn('json','Export JSON')}${btn('csv','Export all CSV')}</div><label>Import JSON (adds missing records, never overwrites)<input type="file" id="imp" accept=".json"></label></div>`}};
+
+function draw(){charts.forEach(c=>c.destroy());charts=[];if(view!='Annual'||!window.Chart)return;const a=M.map((_,i)=>totals(i)),col=['#206ABC','#CAA9F3','#B37AD4','#7997E6','#0E155E'];
+const mk=(id,type,labels,sets)=>charts.push(new Chart($('#'+id),{type,data:{labels,datasets:sets}}));const set=(label,data,i)=>({label,data,backgroundColor:col[i],borderColor:col[i]});
+mk('c1','bar',M,[set('Income',a.map(x=>x.income),0),set('Expenses',a.map(x=>x.fixed+x.var),1)]);mk('c2','line',M,[set('Savings',a.map(x=>x.save),2)]);
+const c={};M.forEach((_,i)=>rows(i).filter(x=>x.type!='income').forEach(x=>c[x.cat]=(c[x.cat]||0)+(mode=='Actual'?num(x.actual):x.planned||num(x.actual))));
+mk('c3','doughnut',Object.keys(c),[{data:Object.values(c),backgroundColor:col}]);mk('c4','bar',M,[set('Balance',a.map(x=>x.bal),3)]);
+mk('c5','bar',kind('goal').map(g=>g.data.name),[set('Progress',kind('goal').map(g=>g.data.target?saved(g.id)/g.data.target*100:0),2)])}
+function render(){$('nav').innerHTML='<h2>Pookie 💜</h2>'+Object.keys(V).map(k=>btn('go',k,k,k==view?'on':'')).join('');$('main').innerHTML=V[view]();draw()}
+
+/* ---------- Forms & actions ---------- */
+function form(k,rec,extra={}){const d=rec?.data||extra;$('dialog').innerHTML=`<form id="edit" data-kind="${k}" data-id="${esc(rec?.id||'')}" data-goal="${esc(d.goal||'')}"><h2>${rec?'Edit':'New'} ${{var:'entry',fixed:'recurring expense',tx:'movement',goal:'goal',income:'income',settings:'settings'}[k]}</h2><div class="f">${FORMS[k].map(([key,label,type])=>`<label>${label}${Array.isArray(type)?`<select name="${key}">${type.map(o=>`<option ${o==d[key]?'selected':''}>${o}`).join('')}</select>`:`<input name="${key}" type="${type=='opt'?'text':type.replace('opt-','')}" ${type.startsWith('opt')||type=='color'?'':'required'} ${type.includes('number')?'min="0" step="0.01"':''} value="${esc(d[key]??(type=='color'?'#B37AD4':''))}">`}</label>`).join('')}</div><button class="pri">Save</button> ${btn('close','Cancel')}</form>`;$('dialog').showModal()}
+function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+const csv=(n,a)=>download(n,'\ufeff'+a.map(r=>r.map(v=>{let t=String(v??'');if(typeof v=='string'&&/^[=+\-@]/.test(t))t="'"+t;return'"'+t.replace(/"/g,'""')+'"'}).join(',')).join('\r\n'));
+const A={
+go:id=>{view=id;render()},month:id=>{month=+id;render()},mode:id=>{mode=id;render()},sort:id=>{sort=[id,sort[0]==id?-sort[1]:1];render()},close:()=>$('dialog').close(),print:()=>print(),
+new:k=>form(k,null,{date:iso(month)}),edit:id=>id=='settings'?form('settings',null,settings()):form(get(id).kind,get(id)),tx:goal=>form('tx',null,{goal,date:new Date().toLocaleDateString('en-CA')}),
+async delete(id){const r=get(id);if(!confirm(r.kind=='fixed'||r.kind=='income'?'Delete this for ALL months? To stop it from now on, pause it instead (expenses only).':'Delete this record?'))return;await del(R.filter(x=>x.id==id||x.id.startsWith(id+'_')||x.data.goal==id).map(x=>x.id));toast('Deleted');render()},
+async pause(id){const r=get(id);await put([{...r,data:{...r.data,active:r.data.active=='Paused'?'Active':'Paused'}}]);render()},
+async dup(){if(!month)return toast('January has no previous 2027 month.');const prev=rows(month-1).filter(x=>x.type=='var');if(!prev.length)return toast('Nothing to copy. Recurring items already repeat on their own.');if(!confirm(`Copy ${prev.length} variable entries as planned amounts?`))return;
+await put(prev.map(x=>({id:crypto.randomUUID(),kind:'var',data:{...get(x.id).data,date:iso(month,Math.min(+x.date.slice(8),28)),planned:x.planned||num(x.actual),amount:''}})));toast('Copied');render()},
+async reset(){if(!confirm('Delete this month’s variable entries and monthly overrides? Recurring templates stay.'))return;const p=iso(month).slice(0,7);await del(R.filter(r=>r.kind=='var'&&r.data.date.startsWith(p)||r.kind=='override'&&r.data.date.startsWith(p)).map(r=>r.id));render()},
+json:()=>download('pookie-backup.json',JSON.stringify({app:'pookie',version:1,records:R},null,2)),
+csv:()=>csv('pookie-all.csv',[['type','id','data'],...R.map(r=>[r.kind,r.id,JSON.stringify(r.data)])]),
+csvy:()=>csv(`pookie-${Y}-${mode}.csv`,[['Month','Income','Fixed','Variable','Savings','Balance'],...M.map((m,i)=>{const t=totals(i);return[m,t.income,t.fixed,t.var,t.save,t.bal]})]),
+async pass(){const p=prompt('New password (at least 8 characters)');if(!p||p.length<8)return;const{error}=await sb.auth.updateUser({password:p});toast(error?error.message:'Password updated')},
+async logout(){await sb.auth.signOut({scope:'local'});location.reload()}};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)Promise.resolve(A[b.dataset.a](b.dataset.id)).catch(fail)});
+document.addEventListener('input',e=>{if(e.target.id=='filter'){filter=e.target.value;const p=e.target.selectionStart;render();$('#filter').focus();$('#filter').setSelectionRange(p,p)}});
+document.addEventListener('change',async e=>{const t=e.target;try{
+if(t.dataset.edit){const x=rows(month).find(r=>r.id==t.dataset.edit),f=t.dataset.f,v=t.value===''?'':num(t.value);
+if(x.type=='var'){const r=get(x.id);await put([{...r,data:{...r.data,[f=='actual'?'amount':'planned']:v}}])}
+else{const o={ref:x.ref,date:x.date,...get(x.id)?.data};if(v==='')delete o[f];else o[f]=v;if(f=='actual')o.paid=v===''?'':new Date().toLocaleDateString('en-CA');await put([{id:x.id,kind:'override',data:o}])}toast('Saved');render()}
+if(t.id=='imp'&&t.files[0]){const j=JSON.parse(await t.files[0].text()),ok=j.app=='pookie'&&Array.isArray(j.records)&&j.records.every(r=>typeof r.id=='string'&&/^[\w-]+$/.test(r.id)&&['income','fixed','var','override','goal','tx','settings'].includes(r.kind)&&r.data&&typeof r.data=='object'&&['amount','planned','actual','target','monthly'].every(k=>r.data[k]===undefined||r.data[k]===''||Number(r.data[k])>=0));
+if(!ok)throw Error('Invalid backup file');const add=j.records.filter(r=>!get(r.id));if(confirm(`Add ${add.length} missing records? Existing ones stay as they are.`)){if(add.length)await put(add);toast('Imported');render()}}}catch(err){fail(err)}});
+document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target,v=Object.fromEntries(new FormData(f));try{
+if(f.id=='auth'){const act=e.submitter?.value||'in';$('#msg').textContent='';if(!sb)return;if(act!='reset'&&!v.password)throw Error('Enter your password.');
+const res=act=='up'?await sb.auth.signUp({email:v.email,password:v.password,options:{emailRedirectTo:location.href.split('#')[0]}}):act=='reset'?await sb.auth.resetPasswordForEmail(v.email,{redirectTo:location.href.split('#')[0]}):await sb.auth.signInWithPassword(v);
+if(res.error)throw res.error;if(res.data.session)await enter(res.data.session);else $('#msg').textContent='Check your email.';return}
+if(f.id=='quick'){await put([{id:crypto.randomUUID(),kind:'var',data:{...v,amount:num(v.amount),planned:0,method:'Cash'}}]);month=v.date.startsWith(String(Y))?+v.date.slice(5,7)-1:month;toast('Recorded');return render()}
+const k=f.dataset.kind,id=k=='settings'?'settings':f.dataset.id||crypto.randomUUID();FORMS[k].forEach(([key,,type])=>{if(String(type).includes('number')&&v[key]!=='')v[key]=num(v[key])});
+if(k=='tx'){v.goal=f.dataset.goal;const old=get(id)?.data,prior=old?(old.type=='Withdrawal'?-old.amount:old.amount):0,after=saved(v.goal)-prior+(v.type=='Withdrawal'?-v.amount:v.amount);
+if(after<0&&!confirm('This leaves a negative balance. Record it anyway?'))return;if(v.type=='Withdrawal'&&!confirm('Confirm this withdrawal?'))return}
+await put([{id,kind:k,data:v}]);$('dialog').close();toast('Saved');render()}catch(err){if(f.id=='auth')$('#msg').textContent=err.message;else fail(err)}});
+async function enter(s){user=s.user;await load();$('#auth').hidden=true;$('nav').hidden=$('main').hidden=false;render()}
+(async()=>{if(SUPABASE_URL=='PEGUE_AQUI'||SUPABASE_PUBLISHABLE_KEY=='PEGUE_AQUI'){$('#msg').textContent='Setup needed: paste your Supabase URL and publishable key into index.html.';return}
+if(!window.supabase){$('#msg').textContent='Supabase could not load. Check your connection.';return}
+sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{auth:{storageKey:'pookie-auth'}});
+sb.auth.onAuthStateChange(ev=>{if(ev=='PASSWORD_RECOVERY')setTimeout(()=>A.pass(),500)});
+try{const{data}=await sb.auth.getSession();if(data.session)await enter(data.session)}catch(e){$('#msg').textContent='Could not load your data: '+e.message+'. Did you run supabase_setup.sql?'}})();
+</script></body></html>
